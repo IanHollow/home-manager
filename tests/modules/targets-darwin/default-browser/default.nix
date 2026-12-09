@@ -1,4 +1,9 @@
-{ config, pkgs, ... }:
+{
+  config,
+  pkgs,
+  realPkgs,
+  ...
+}:
 let
   package = pkgs.runCommand "test-browser" { meta.mainDarwinApp = "Test Browser (Beta).app"; } ''
     mkdir -p "$out/Applications/Test Browser (Beta).app"
@@ -25,7 +30,7 @@ in
     assertFileContent LaunchAgentDomains/org.nix-community.home.home-manager-default-browser.domain \
       ${builtins.toFile "expected-domain" "gui-deferred\n"}
 
-    ${pkgs.swift}/bin/swiftc -parse-as-library -swift-version 6 -warnings-as-errors \
+    ${realPkgs.swift}/bin/swiftc -parse-as-library -swift-version 6 -warnings-as-errors \
       ${../../../../modules/targets/darwin/browser-offer.swift} ${./offer.swift} -o offer-tests
     ./offer-tests
     status=0
