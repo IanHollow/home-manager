@@ -1,0 +1,35 @@
+name: Verify default browser on macOS
+on:
+  push:
+    branches: [verify-darwin-default-browser]
+permissions:
+  contents: read
+jobs:
+  swift:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile against the macOS SDK and run without changing defaults
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          xcrun swiftc --version
+          target="$(uname -m)-apple-macosx12.0"
+          xcrun swiftc -target "$target" -parse-as-library -swift-version 6 -warnings-as-errors \
+            modules/targets/darwin/default-browser.swift modules/targets/darwin/browser-offer.swift \
+            -o "$RUNNER_TEMP/default-browser"
+          status=0
+          "$RUNNER_TEMP/default-browser" > "$RUNNER_TEMP/browser-usage.log" 2>&1 || status=$?
+          test "$status" = 2
+          grep -q 'usage: home-manager-default-browser' "$RUNNER_TEMP/browser-usage.log"
+          xcrun swiftc -target "$target" -parse-as-library -swift-version 6 -warnings-as-errors \
+            modules/targets/darwin/browser-offer.swift tests/modules/targets-darwin/default-browser/offer.swift \
+            -o "$RUNNER_TEMP/offer-tests"
+          "$RUNNER_TEMP/offer-tests"
+          out="$(LC_ALL=C launchctl print gui/4294967294 2>&1 || true)"
+          if [[ "$out" != *"Could not find domain"* && "$out" != *"Domain does not exist"* ]]; then
+            printf 'Unexpected error for missing GUI domain: %s\n' "$out"
+            exit 1
+          fi
