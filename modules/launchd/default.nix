@@ -449,6 +449,11 @@ in
               local domain="$1"
               local agentName="$2"
 
+              local mode="''${3:-}"
+              if [[ "$mode" == gui-deferred ]] && guiDomainAbsent "$domain"; then
+                return 2
+              fi
+
               verboseEcho "Stopping agent '$domain/$agentName'..."
               local bootout_output
 
@@ -465,8 +470,10 @@ in
                 fi
               fi
 
-              # At this point we know exit code is not 0 because otherwise we
-              # would have returned by now
+              # The user can log out while the agent is being unloaded.
+              if [[ "$mode" == gui-deferred ]] && guiDomainAbsent "$domain"; then
+                return 2
+              fi
 
               # Only show warning if it's not a common harmless error
               if [[ "$bootout_output" != *"No such process"* && "$bootout_output" != *"Domain does not support specified action"* ]]; then
@@ -612,7 +619,7 @@ in
               if [[ "$newDomainName" == gui-deferred ]] && guiDomainAbsent "$newDomain"; then
                 # A former per-user job can still be running while the GUI is absent.
                 if [[ "$oldDomainName" == user && -f "$dstPath" ]]; then
-                  bootoutAgent "$oldDomain" "$agentName"
+                  bootoutAgent "$oldDomain" "$agentName" "$oldDomainName"
                   case "$?" in
                     0) oldAgentBootedOut=1 ;;
                     2) ;;
@@ -652,7 +659,7 @@ in
 
               # Stop/Unload agent if it's already running
               if [[ -f "$dstPath" ]]; then
-                bootoutAgent "$oldDomain" "$agentName"
+                bootoutAgent "$oldDomain" "$agentName" "$oldDomainName"
                 case "$?" in
                   0)
                     oldAgentBootedOut=1
@@ -666,7 +673,7 @@ in
               fi
 
               if [[ "$oldDomain" != "$newDomain" ]]; then
-                bootoutAgent "$newDomain" "$agentName"
+                bootoutAgent "$newDomain" "$agentName" "$newDomainName"
                 case "$?" in
                   0|2)
                     ;;
@@ -734,17 +741,11 @@ in
               fi
 
               # Stop and remove the agent
-              if [[ "$domainName" != gui-deferred ]] || ! guiDomainAbsent "$domain"; then
-                bootoutAgent "$domain" "$agentName"
-                case "$?" in
-                  0|2) ;;
-                  *)
-                    if [[ "$domainName" != gui-deferred ]] || ! guiDomainAbsent "$domain"; then
-                      return 1
-                    fi
-                    ;;
-                esac
-              fi
+              bootoutAgent "$domain" "$agentName" "$domainName"
+              case "$?" in
+                0|2) ;;
+                *) return 1 ;;
+              esac
 
               verboseEcho "Removing agent file '$dstPath'"
               if run rm -f $VERBOSE_ARG "$dstPath"; then
