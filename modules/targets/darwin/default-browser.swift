@@ -236,7 +236,16 @@ private func apply(active: URL, state: URL, manifest: URL) async throws {
             matches: { matches(handler($0)) },
             set: { scheme in
                 try checkTarget()
-                try await workspace.setDefaultApplication(at: initial.url, toOpenURLsWithScheme: scheme)
+                // The SDK's imported async overload is not main-actor isolated.
+                try await withCheckedThrowingContinuation { (completion: CheckedContinuation<Void, Error>) in
+                    workspace.setDefaultApplication(at: initial.url, toOpenURLsWithScheme: scheme) { error in
+                        if let error {
+                            completion.resume(throwing: error)
+                        } else {
+                            completion.resume()
+                        }
+                    }
+                }
                 try checkTarget()
             }
         )
