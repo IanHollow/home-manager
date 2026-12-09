@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import Darwin
 import Foundation
 import Security
@@ -8,7 +7,6 @@ import SystemConfiguration
 private struct Request: Codable {
     let source: String?
     let destination: String
-    let revision: Int
 }
 
 private struct BrowserError: LocalizedError {
@@ -196,23 +194,38 @@ private func apply(active: URL, state: URL, manifest: URL) async throws {
     }
 
     try checkTarget()
-    // Key by the logical destination and identity, independent of the store generation.
-    let keyData = try JSONEncoder().encode([
-        URL(fileURLWithPath: request.destination).standardizedFileURL.path,
-        initial.identifier,
-        String(request.revision),
-    ])
-    let key = SHA256.hash(data: keyData).map { String(format: "%02x", $0) }.joined()
-    let receipt = state.appendingPathComponent(key)
-    if FileManager.default.fileExists(atPath: receipt.path) { _ = report(); return }
-
-    func record(_ result: String) throws {
-        try Data((result + "\n").utf8).write(to: receipt, options: .atomic)
+    let selection = BrowserSelection(
+        path: URL(fileURLWithPath: request.destination).standardizedFileURL.path,
+        identifier: initial.identifier
+    )
+    let receipt = state.appendingPathComponent("offer.json")
+    let previous: BrowserOfferState?
+    do {
+        previous = try JSONDecoder().decode(BrowserOfferState.self, from: Data(contentsOf: receipt))
+    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+        previous = nil
     }
 
-    if schemes.allSatisfy({ matches(handler($0)) }) {
-        try record("satisfied")
+    func record(_ outcome: BrowserOfferState.Outcome) throws {
+        let entry = BrowserOfferState(selection: selection, outcome: outcome)
+        try JSONEncoder().encode(entry).write(to: receipt, options: .atomic)
+    }
+
+    switch BrowserOfferState.decide(
+        selection: selection,
+        matches: schemes.allSatisfy { matches(handler($0)) },
+        previous: previous
+    ) {
+    case .settled:
+        if previous != BrowserOfferState(selection: selection, outcome: .settled) {
+            try record(.settled)
+        }
         return
+    case .suppressed:
+        _ = report()
+        return
+    case .offer:
+        break
     }
 
     for scheme in schemes where !matches(handler(scheme)) {
@@ -225,7 +238,7 @@ private func apply(active: URL, state: URL, manifest: URL) async throws {
 
     // Record an uncertain offer before submitting, so a killed worker never reoffers it.
     try checkTarget(verify: true)
-    try record("in-flight")
+    try record(.offered)
     DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(300)) {
         log("Timed out awaiting macOS. Check the current choice in System Settings.")
         exit(1)
@@ -250,15 +263,14 @@ private func apply(active: URL, state: URL, manifest: URL) async throws {
             }
         )
     } catch {
-        _ = report()
-        try record("incomplete")
+        if report() { try record(.settled) }
         if case BrowserOfferError.unexpectedHandler(let scheme) = error {
             throw BrowserError("macOS selected another handler for \(scheme)")
         }
         throw error
     }
     let matched = report()
-    try record(matched ? "satisfied" : "incomplete")
+    if matched { try record(.settled) }
     if !matched { throw BrowserError("Both routes did not converge") }
 }
 

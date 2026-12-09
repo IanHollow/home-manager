@@ -13,15 +13,11 @@ in
   home.stateVersion = "25.11";
   home.packages = [ package ];
   targets.darwin.copyApps.directory = "Applications/Managed";
-  targets.darwin.defaultBrowser = {
-    inherit package;
-    requestRevision = 4;
-  };
+  targets.darwin.defaultBrowser = { inherit package; };
 
   nmt.script = ''
     assertFileExists home-files/.config/home-manager/default-browser.json
     assertFileContains home-files/.config/home-manager/default-browser.json 'Applications/Managed/Test Browser (Beta).app'
-    assertFileContains home-files/.config/home-manager/default-browser.json '"revision":4'
 
     agent=LaunchAgents/org.nix-community.home.home-manager-default-browser.plist
     assertFileExists "$agent"

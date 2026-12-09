@@ -31,7 +31,6 @@ let
   request = pkgs.writeText "home-manager-default-browser.json" (
     builtins.toJSON {
       inherit source destination;
-      revision = cfg.requestRevision;
     }
   );
   worker =
@@ -75,14 +74,7 @@ in
         inferred from the package and Home Manager app installer.
       '';
     };
-    requestRevision = lib.mkOption {
-      type = lib.types.ints.unsigned;
-      default = 0;
-      description = ''
-        Increase to ask macOS to offer the configured browser again.
-        Package upgrades do not reset this request.
-      '';
-    };
+
   };
 
   config = lib.mkIf enabled {
@@ -132,7 +124,7 @@ in
 
     launchd.agents.home-manager-default-browser = {
       enable = true;
-      domain = "gui-deferred";
+      runOnActivation = true;
       config = {
         ProgramArguments = [
           "${worker}/bin/home-manager-default-browser"
@@ -141,7 +133,6 @@ in
           "${request}"
         ];
         LimitLoadToSessionType = [ "Aqua" ];
-        RunAtLoad = true;
         StandardErrorPath = "${state}/agent.log";
       };
     };

@@ -6,6 +6,18 @@ enum TestError: Error {
 struct OfferTests {
     @MainActor
     static func main() async throws {
+        let browser = BrowserSelection(path: "/Applications/Test.app", identifier: "org.example.test")
+        let another = BrowserSelection(path: "/Applications/Other.app", identifier: "org.example.other")
+        let offered = BrowserOfferState(selection: browser, outcome: .offered)
+        let settled = BrowserOfferState(selection: browser, outcome: .settled)
+        precondition(BrowserOfferState.decide(selection: browser, matches: false, previous: nil) == .offer)
+        precondition(BrowserOfferState.decide(selection: browser, matches: true, previous: nil) == .settled)
+        // Decline, dismissal and interruption all leave one offer outstanding.
+        precondition(BrowserOfferState.decide(selection: browser, matches: false, previous: offered) == .suppressed)
+        precondition(BrowserOfferState.decide(selection: browser, matches: true, previous: offered) == .settled)
+        // Once both routes match again, a subsequent drift can be offered once.
+        precondition(BrowserOfferState.decide(selection: browser, matches: false, previous: settled) == .offer)
+        precondition(BrowserOfferState.decide(selection: another, matches: false, previous: offered) == .offer)
         var selected: Set<String> = ["http", "https"]
         var requests: [String] = []
 
