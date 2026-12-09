@@ -59,7 +59,6 @@ let
         domain = lib.mkOption {
           type = lib.types.enum [
             "gui"
-            "gui-deferred"
             "user"
           ];
           default = "gui";
@@ -72,17 +71,17 @@ let
             graphical tools. The `user` domain is appropriate for background
             services that do not require a graphical login session.
 
-            The `gui-deferred` domain installs the agent file for the next
-            graphical login if the GUI domain is absent. Use this for one-shot
-            agents with `RunAtLoad` that should also run after activation.
-            An unchanged, loaded job is kicked without stopping a running job.
-
             When Home Manager is used as a nix-darwin module, agents in the
             `user` domain are bootstrapped at boot by a system launchd daemon.
             They therefore start without a login session, which `gui` domain
             agents cannot do.
           '';
         };
+        runOnActivation = lib.mkEnableOption ''
+          running this one-shot GUI agent after activation and at graphical
+          login. If no GUI domain is available, install the agent for the next
+          login. An unchanged agent that is already running is allowed to finish
+        '';
         restartTriggers = lib.mkOption {
           type = lib.types.listOf (
             lib.types.oneOf [
@@ -193,6 +192,9 @@ let
         {
           config.Label = lib.mkDefault "${labelPrefix}${name}";
         }
+        (lib.mkIf config.runOnActivation {
+          config.RunAtLoad = lib.mkDefault true;
+        })
         (lib.mkIf (config.domain == "user") {
           config.LimitLoadToSessionType = lib.mkDefault "Background";
         })
@@ -253,7 +255,9 @@ let
   agentDomains = lib.mapAttrs' (
     _n: v:
     lib.nameValuePair "${v.config.Label}.domain" (
-      pkgs.writeText "${v.config.Label}.domain" "${v.domain}\n"
+      pkgs.writeText "${v.config.Label}.domain" "${
+        if v.runOnActivation then "gui-deferred" else v.domain
+      }\n"
     )
   ) (lib.filterAttrs (_n: v: v.enable) cfg.agents);
 
@@ -374,7 +378,13 @@ in
             in
             "Must use Darwin for modules that require Launchd: " + names;
         }
-      ];
+      ]
+      ++ lib.mapAttrsToList (name: agent: {
+        assertion =
+          !(agent.enable && agent.runOnActivation)
+          || (agent.domain == "gui" && (agent.config.RunAtLoad or false) && agent.restartTriggers == [ ]);
+        message = "launchd.agents.${name}.runOnActivation requires the gui domain and RunAtLoad without restartTriggers.";
+      }) cfg.agents;
     }
 
     (lib.mkIf isDarwin {
