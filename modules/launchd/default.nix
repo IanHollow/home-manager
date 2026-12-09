@@ -59,6 +59,7 @@ let
         domain = lib.mkOption {
           type = lib.types.enum [
             "gui"
+            "gui-deferred"
             "user"
           ];
           default = "gui";
@@ -70,6 +71,11 @@ let
             Aqua session, such as window managers, hotkey daemons, and other
             graphical tools. The `user` domain is appropriate for background
             services that do not require a graphical login session.
+
+            The `gui-deferred` domain installs the agent file for the next
+            graphical login if the GUI domain is absent. Use this for one-shot
+            agents with `RunAtLoad` that should also run after activation.
+            An unchanged, loaded job is kicked without stopping a running job.
 
             When Home Manager is used as a nix-darwin module, agents in the
             `user` domain are bootstrapped at boot by a system launchd daemon.
@@ -398,7 +404,7 @@ in
                 local domainName
                 domainName="$(<"$domainFile")"
                 case "$domainName" in
-                  gui|user)
+                  gui|gui-deferred|user)
                     printf '%s\n' "$domainName"
                     ;;
                   *)
@@ -414,13 +420,21 @@ in
               local domainName="$1"
 
               case "$domainName" in
-                gui)
+                gui|gui-deferred)
                   printf 'gui/%s\n' "$UID"
                   ;;
                 user)
                   printf 'user/%s\n' "$UID"
                   ;;
               esac
+            }
+
+            guiDomainAbsent() {
+              local output
+              if output=$(LC_ALL=C /bin/launchctl print "$1" 2>&1); then
+                return 1
+              fi
+              [[ "$output" == *"Could not find domain"* || "$output" == *"Domain does not exist"* ]]
             }
 
             agentIsLoaded() {
@@ -595,11 +609,37 @@ in
                 oldSrcPath="$oldDir/$agentFile"
               fi
 
+              if [[ "$newDomainName" == gui-deferred ]] && guiDomainAbsent "$newDomain"; then
+                # A former per-user job can still be running while the GUI is absent.
+                if [[ "$oldDomainName" == user && -f "$dstPath" ]]; then
+                  bootoutAgent "$oldDomain" "$agentName"
+                  case "$?" in
+                    0) oldAgentBootedOut=1 ;;
+                    2) ;;
+                    *) return 1 ;;
+                  esac
+                fi
+                if cmp -s "$srcPath" "$dstPath" || installAgentFile "$srcPath" "$dstPath" "$agentName"; then
+                  verboseEcho "Deferring agent '$agentName' until graphical login"
+                  return 0
+                fi
+                if [[ "$oldAgentBootedOut" -eq 1 ]]; then
+                  restoreAgent "$oldSrcPath" "$dstPath" "$agentName" "$oldDomain"
+                fi
+                return 1
+              fi
+
               # Skip if unchanged
               if cmp -s "$srcPath" "$dstPath" && [[ "$oldDomainName" == "$newDomainName" ]]; then
                 if agentIsLoaded "$newDomain" "$agentName"; then
                   if [[ "$triggerChanged" -eq 1 ]]; then
                     restartRunningAgent "$newDomain" "$agentName" || return 1
+                  fi
+                  if [[ "$newDomainName" == gui-deferred ]]; then
+                    if run /bin/launchctl kickstart "$newDomain/$agentName" || guiDomainAbsent "$newDomain"; then
+                      return 0
+                    fi
+                    return 1
                   fi
                   verboseEcho "Agent '$newDomain/$agentName' is already up-to-date"
                   return 0
@@ -625,7 +665,7 @@ in
                 esac
               fi
 
-              if [[ "$oldDomainName" != "$newDomainName" ]]; then
+              if [[ "$oldDomain" != "$newDomain" ]]; then
                 bootoutAgent "$newDomain" "$agentName"
                 case "$?" in
                   0|2)
@@ -646,7 +686,13 @@ in
                 return 1
               fi
 
+              if [[ "$newDomainName" == gui-deferred ]] && guiDomainAbsent "$newDomain"; then
+                return 0
+              fi
               if bootstrapAgent "$newDomain" "$dstPath" "$agentName"; then
+                return 0
+              fi
+              if [[ "$newDomainName" == gui-deferred ]] && guiDomainAbsent "$newDomain"; then
                 return 0
               fi
 
@@ -688,14 +734,17 @@ in
               fi
 
               # Stop and remove the agent
-              bootoutAgent "$domain" "$agentName"
-              case "$?" in
-                0|2)
-                  ;;
-                *)
-                  return 1
-                  ;;
-              esac
+              if [[ "$domainName" != gui-deferred ]] || ! guiDomainAbsent "$domain"; then
+                bootoutAgent "$domain" "$agentName"
+                case "$?" in
+                  0|2) ;;
+                  *)
+                    if [[ "$domainName" != gui-deferred ]] || ! guiDomainAbsent "$domain"; then
+                      return 1
+                    fi
+                    ;;
+                esac
+              fi
 
               verboseEcho "Removing agent file '$dstPath'"
               if run rm -f $VERBOSE_ARG "$dstPath"; then
