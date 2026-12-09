@@ -14,16 +14,13 @@ let
   inherit (config.targets.darwin) copyApps linkApps;
   installer = if copyApps.enable then copyApps else linkApps;
   inferred = cfg.applicationPath == null;
-  source =
-    if cfg.package != null && validName then
-      "${lib.getOutput "out" cfg.package}/Applications/${appName}"
-    else
-      null;
+  # Older Nixpkgs releases can supply the bundle name without the library helper.
+  getDarwinApp =
+    lib.getDarwinApp' or (package: name: "${lib.getOutput "out" package}/Applications/${name}");
+  source = if cfg.package != null && validName then getDarwinApp cfg.package appName else null;
   destination =
-    if inferred then
-      "${config.home.homeDirectory}/${installer.directory}/${
-        if validName then appName else "invalid.app"
-      }"
+    if inferred && validName then
+      "${config.home.homeDirectory}/${installer.directory}/${appName}"
     else
       cfg.applicationPath;
   activeRequest = "${config.xdg.configHome}/home-manager/default-browser.json";
@@ -37,7 +34,10 @@ let
     pkgs.runCommandCC "home-manager-default-browser"
       {
         nativeBuildInputs = [ pkgs.swift ];
-        meta.platforms = lib.platforms.darwin;
+        meta = {
+          platforms = lib.platforms.darwin;
+          mainProgram = "home-manager-default-browser";
+        };
       }
       ''
         mkdir -p "$out/bin"
@@ -74,7 +74,6 @@ in
         inferred from the package and Home Manager app installer.
       '';
     };
-
   };
 
   config = lib.mkIf enabled {
@@ -119,7 +118,12 @@ in
         )
         ''
           run mkdir -p -m 700 ${lib.escapeShellArg state}
-          run ln -sfnT ${lib.escapeShellArg request} ${lib.escapeShellArg (state + "/ready.json")}
+          run ln -sfnT ${
+            lib.escapeShellArgs [
+              request
+              "${state}/ready.json"
+            ]
+          }
         '';
 
     launchd.agents.home-manager-default-browser = {
@@ -127,7 +131,7 @@ in
       runOnActivation = true;
       config = {
         ProgramArguments = [
-          "${worker}/bin/home-manager-default-browser"
+          (lib.getExe worker)
           activeRequest
           state
           "${request}"

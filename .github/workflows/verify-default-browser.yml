@@ -33,6 +33,13 @@ jobs:
             printf 'Unexpected error for missing GUI domain: %s\n' "$out"
             exit 1
           fi
+      - name: Lint Swift with native SourceKit
+        run: |
+          command -v swiftlint >/dev/null || brew install swiftlint
+          swiftlint lint --strict --no-cache \
+            modules/targets/darwin/browser-offer.swift \
+            modules/targets/darwin/default-browser.swift \
+            tests/modules/targets-darwin/default-browser/offer.swift
   home-manager:
     runs-on: macos-15
     timeout-minutes: 25
