@@ -40,6 +40,6 @@ in
       cat usage.log
       exit 1
     fi
-    assertFileContains usage.log 'usage: home-manager-default-browser'
+    grep -F 'usage: home-manager-default-browser' usage.log
   '';
 }
