@@ -1,5 +1,4 @@
 {
-  config,
   pkgs,
   realPkgs,
   ...
@@ -21,23 +20,12 @@ in
     assertFileExists "$request"
     assertFileContains "$request" 'Applications/Managed/Test Browser (Beta).app'
 
-    agent=LaunchAgents/org.nix-community.home.home-manager-default-browser.plist
-    assertFileExists "$agent"
-    assertFileContains "$agent" '<key>RunAtLoad</key>'
-    assertFileContains "$agent" '<string>Aqua</string>'
-    assertFileContent LaunchAgentDomains/org.nix-community.home.home-manager-default-browser.domain \
-      ${builtins.toFile "expected-domain" "gui-deferred\n"}
+    assertFileContains activate '--dispatch'
+    assertFileContains activate 'Home Manager Default Browser.app'
+    assertFileContains activate '/Library/Application Support/Home Manager/default-browser.json'
 
     ${realPkgs.swift}/bin/swiftc -parse-as-library -swift-version 6 -warnings-as-errors \
       ${../../../../modules/targets/darwin/browser-offer.swift} ${./offer.swift} -o offer-tests
     ./offer-tests
-    status=0
-    ${builtins.head config.launchd.agents.home-manager-default-browser.config.ProgramArguments} \
-      > usage.log 2>&1 || status=$?
-    if [ "$status" -ne 2 ]; then
-      cat usage.log
-      exit 1
-    fi
-    grep -F 'usage: home-manager-default-browser' usage.log
   '';
 }

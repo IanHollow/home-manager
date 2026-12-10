@@ -6,30 +6,7 @@ enum TestError: Error {
 struct OfferTests {
   @MainActor
   static func main() async throws {
-    testOfferState()
     try await testRequests()
-  }
-
-  private static func testOfferState() {
-    let browser = BrowserSelection(path: "/Applications/Test.app", identifier: "org.example.test")
-    let another = BrowserSelection(path: "/Applications/Other.app", identifier: "org.example.other")
-    let offered = BrowserOfferState(selection: browser, outcome: .offered)
-    let settled = BrowserOfferState(selection: browser, outcome: .settled)
-    precondition(
-      BrowserOfferState.decide(selection: browser, matches: false, previous: nil) == .offer)
-    precondition(
-      BrowserOfferState.decide(selection: browser, matches: true, previous: nil) == .settled)
-    // Decline, dismissal and interruption all leave one offer outstanding.
-    precondition(
-      BrowserOfferState.decide(selection: browser, matches: false, previous: offered) == .suppressed
-    )
-    precondition(
-      BrowserOfferState.decide(selection: browser, matches: true, previous: offered) == .settled)
-    // Once both routes match again, a subsequent drift can be offered once.
-    precondition(
-      BrowserOfferState.decide(selection: browser, matches: false, previous: settled) == .offer)
-    precondition(
-      BrowserOfferState.decide(selection: another, matches: false, previous: offered) == .offer)
   }
 
   @MainActor
@@ -66,6 +43,11 @@ struct OfferTests {
       precondition(requests == ["http"])
     }
 
+    // A new activation rechecks both routes following a completed refusal.
+    try await run { selected.insert($0) }
+    precondition(requests == ["http", "https"] && selected == ["http", "https"])
+
+    selected = []
     do {
       try await run { _ in }
       preconditionFailure("Expected unexpected handler")

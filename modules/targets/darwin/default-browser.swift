@@ -101,16 +101,20 @@ private func log(_ message: String) {
   FileHandle.standardError.write(Data(("home-manager-default-browser: " + message + "\n").utf8))
 }
 
-private func graphicalConsoleSession() -> Bool {
+private func ownsConsole() -> Bool {
   guard getuid() != 0, getuid() == geteuid() else { return false }
   var consoleUID: uid_t = 0
-  guard SCDynamicStoreCopyConsoleUser(nil, &consoleUID, nil) != nil, consoleUID == getuid() else {
-    return false
-  }
+  return SCDynamicStoreCopyConsoleUser(nil, &consoleUID, nil) != nil && consoleUID == getuid()
+}
+
+private func graphicalConsoleSession() -> SecuritySessionId? {
+  guard ownsConsole() else { return nil }
+  var session: SecuritySessionId = 0
   var attributes = SessionAttributeBits()
-  return SessionGetInfo(callerSecuritySession, nil, &attributes) == errSecSuccess
-    && attributes.contains(.sessionHasGraphicAccess)
-    && !attributes.contains(.sessionIsRemote)
+  guard SessionGetInfo(callerSecuritySession, &session, &attributes) == errSecSuccess,
+    attributes.contains(.sessionHasGraphicAccess), !attributes.contains(.sessionIsRemote)
+  else { return nil }
+  return session
 }
 
 private func stateLock(_ state: URL) throws -> Int32 {
@@ -182,7 +186,20 @@ private struct BrowserRoutes {
   }
 
   @available(macOS 12.0, *)
-  func request(_ scheme: String) async throws {
+  func request(_ scheme: String, marker: URL, session: SecuritySessionId) async throws {
+    // A completion, even a refusal, permits a fresh check on the next activation.
+    try JSONEncoder().encode(session).write(to: marker, options: .atomic)
+    do {
+      try await requestConsent(scheme)
+    } catch {
+      try FileManager.default.removeItem(at: marker)
+      throw error
+    }
+    try FileManager.default.removeItem(at: marker)
+  }
+
+  @available(macOS 12.0, *)
+  private func requestConsent(_ scheme: String) async throws {
     // The SDK's imported async overload is not main-actor isolated.
     try await withCheckedThrowingContinuation { (completion: CheckedContinuation<Void, Error>) in
       workspace.setDefaultApplication(at: target, toOpenURLsWithScheme: scheme) { error in
@@ -205,18 +222,43 @@ private func expectedIdentity(sourcePath: String?, installed: Browser) throws ->
   return try source.codeIdentity(verify: false)
 }
 
-private func readOffer(_ receipt: URL) throws -> BrowserOfferState? {
+private func pendingSession(_ marker: URL) throws -> SecuritySessionId? {
   do {
-    return try JSONDecoder().decode(BrowserOfferState.self, from: Data(contentsOf: receipt))
+    return try JSONDecoder().decode(SecuritySessionId.self, from: Data(contentsOf: marker))
   } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
     return nil
+  }
+}
+
+private func dispatch(app: String, active: String, state: String, manifest: String) throws {
+  guard ownsConsole() else {
+    log("No active desktop for this user. The next graphical switch will check again.")
+    return
+  }
+  let stateURL = URL(fileURLWithPath: state, isDirectory: true)
+  let lock = try stateLock(stateURL)
+  guard lock >= 0 else {
+    log("A default browser request is still waiting for macOS. Check the confirmation dialog.")
+    return
+  }
+  close(lock)
+
+  let launcher = Process()
+  launcher.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+  // open waits for launch submission, without waiting for AppKit consent.
+  let output = stateURL.appendingPathComponent("browser.log").path
+  launcher.arguments = ["-g", "-n", "--stderr", output] + [app, "--args", active, state, manifest]
+  try launcher.run()
+  launcher.waitUntilExit()
+  guard launcher.terminationStatus == 0 else {
+    throw BrowserError("Could not open the default browser helper in the graphical session")
   }
 }
 
 @available(macOS 12.0, *)
 @MainActor
 private func apply(active: URL, state: URL, manifest: URL) async throws {
-  guard graphicalConsoleSession() else { return }
+  guard let session = graphicalConsoleSession() else { return }
   let ready = state.appendingPathComponent("ready.json")
   func isCurrent() -> Bool {
     sameFile(active, manifest) && sameFile(ready, manifest)
@@ -233,7 +275,8 @@ private func apply(active: URL, state: URL, manifest: URL) async throws {
   let expectedSignature = try expectedIdentity(sourcePath: request.source, installed: initial)
 
   func checkTarget(verify: Bool = false) throws {
-    guard isCurrent(), graphicalConsoleSession(), try Browser(installed) == initial else {
+    guard isCurrent(), graphicalConsoleSession() == session, try Browser(installed) == initial
+    else {
       throw BrowserError("Active declaration, session, or installed browser changed")
     }
     if let expectedSignature, try initial.codeIdentity(verify: verify) != expectedSignature {
@@ -242,74 +285,34 @@ private func apply(active: URL, state: URL, manifest: URL) async throws {
   }
 
   try checkTarget()
-  let selection = BrowserSelection(
-    path: URL(fileURLWithPath: request.destination).standardizedFileURL.path,
-    identifier: initial.identifier
-  )
-  let receipt = state.appendingPathComponent("offer.json")
-  let previous = try readOffer(receipt)
+  if BrowserRoutes.schemes.allSatisfy(routes.matchesScheme) { return }
 
-  func record(_ outcome: BrowserOfferState.Outcome) throws {
-    let entry = BrowserOfferState(selection: selection, outcome: outcome)
-    try JSONEncoder().encode(entry).write(to: receipt, options: .atomic)
+  let marker = state.appendingPathComponent("pending.json")
+  if try pendingSession(marker) == session {
+    log(
+      "An earlier request did not complete. Resolve the macOS dialog or sign out before retrying.")
+    return
   }
 
-  switch BrowserOfferState.decide(
-    selection: selection,
-    matches: BrowserRoutes.schemes.allSatisfy(routes.matchesScheme),
-    previous: previous
-  ) {
-  case .settled:
-    if previous != BrowserOfferState(selection: selection, outcome: .settled) {
-      try record(.settled)
-    }
-    return
-  case .suppressed:
-    _ = routes.report()
-    return
-  case .offer:
-    break
-  }
-
-  try await offer(routes: routes, checkTarget: checkTarget, record: record)
-}
-
-@available(macOS 12.0, *)
-@MainActor
-private func offer(
-  routes: BrowserRoutes,
-  checkTarget: (Bool) throws -> Void,
-  record: (BrowserOfferState.Outcome) throws -> Void
-) async throws {
   try routes.checkRegistration()
-
-  // Record an uncertain offer before submitting, so a killed worker never reoffers it.
-  try checkTarget(true)
-  try record(.offered)
-  DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(300)) {
-    log("Timed out awaiting macOS. Check the current choice in System Settings.")
-    exit(1)
-  }
-
+  try checkTarget(verify: true)
   do {
     try await requestBrowserHandlers(
       matches: routes.matchesScheme,
       set: { scheme in
         try checkTarget(false)
-        try await routes.request(scheme)
+        try await routes.request(scheme, marker: marker, session: session)
         try checkTarget(false)
       }
     )
   } catch {
-    if routes.report() { try record(.settled) }
+    _ = routes.report()
     if case BrowserOfferError.unexpectedHandler(let scheme) = error {
       throw BrowserError("macOS selected another handler for \(scheme)")
     }
     throw error
   }
-  let matched = routes.report()
-  if matched { try record(.settled) }
-  if !matched { throw BrowserError("Both routes did not converge") }
+  guard routes.report() else { throw BrowserError("Both routes did not converge") }
 }
 
 @main
@@ -317,6 +320,15 @@ private struct DefaultBrowser {
   @MainActor
   static func main() async {
     let args = CommandLine.arguments
+    if args.count == 6, args[1] == "--dispatch" {
+      do {
+        try dispatch(app: args[2], active: args[3], state: args[4], manifest: args[5])
+        return
+      } catch {
+        log(error.localizedDescription)
+        exit(1)
+      }
+    }
     guard args.count == 4 else {
       log("usage: home-manager-default-browser ACTIVE STATE MANIFEST")
       exit(2)

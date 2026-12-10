@@ -27,6 +27,7 @@ let
   supportDirectory = "${config.home.homeDirectory}/Library/Application Support/Home Manager";
   activeRequest = "${supportDirectory}/default-browser.json";
   state = "${supportDirectory}/default-browser";
+  appNameForWorker = "Home Manager Default Browser.app";
   request = pkgs.writeText "home-manager-default-browser.json" (
     builtins.toJSON {
       inherit source destination;
@@ -42,10 +43,13 @@ let
         };
       }
       ''
-        mkdir -p "$out/bin"
+        contents="$out/libexec/${appNameForWorker}/Contents"
+        mkdir -p "$out/bin" "$contents/MacOS"
+        cp ${./default-browser.plist} "$contents/Info.plist"
         swiftc -target ${pkgs.stdenv.hostPlatform.darwinArch}-apple-macosx${pkgs.stdenv.hostPlatform.darwinMinVersion} \
           -parse-as-library -swift-version 6 -warnings-as-errors -O ${./default-browser.swift} ${./browser-offer.swift} \
-          -o "$out/bin/home-manager-default-browser"
+          -o "$contents/MacOS/home-manager-default-browser"
+        ln -s "../libexec/${appNameForWorker}/Contents/MacOS/home-manager-default-browser" "$out/bin/home-manager-default-browser"
       '';
 in
 {
@@ -109,7 +113,7 @@ in
 
     home.file.${activeRequest}.source = request;
     home.activation.defaultBrowserReady =
-      lib.hm.dag.entryBetween [ "setupLaunchAgents" ]
+      lib.hm.dag.entryAfter
         (
           [
             "linkGeneration"
@@ -126,21 +130,18 @@ in
               "${state}/ready.json"
             ]
           }
+          if ! run ${
+            lib.escapeShellArgs [
+              (lib.getExe worker)
+              "--dispatch"
+              "${worker}/libexec/${appNameForWorker}"
+              activeRequest
+              state
+              request
+            ]
+          }; then
+            warnEcho "Could not start the macOS default browser check"
+          fi
         '';
-
-    launchd.agents.home-manager-default-browser = {
-      enable = true;
-      runOnActivation = true;
-      config = {
-        ProgramArguments = [
-          (lib.getExe worker)
-          activeRequest
-          state
-          "${request}"
-        ];
-        LimitLoadToSessionType = [ "Aqua" ];
-        StandardErrorPath = "${state}/agent.log";
-      };
-    };
   };
 }

@@ -1,36 +1,3 @@
-struct BrowserSelection: Codable, Equatable {
-  let path: String
-  let identifier: String
-}
-
-struct BrowserOfferState: Codable, Equatable {
-  enum Outcome: String, Codable {
-    case settled
-    case offered
-  }
-
-  enum Decision: Equatable {
-    case settled
-    case suppressed
-    case offer
-  }
-
-  let selection: BrowserSelection
-  let outcome: Outcome
-
-  static func decide(
-    selection: BrowserSelection,
-    matches: Bool,
-    previous: BrowserOfferState?
-  ) -> Decision {
-    if matches { return .settled }
-    if previous == BrowserOfferState(selection: selection, outcome: .offered) {
-      return .suppressed
-    }
-    return .offer
-  }
-}
-
 enum BrowserOfferError: Error {
   case unexpectedHandler(String)
 }

@@ -28,10 +28,15 @@ jobs:
             modules/targets/darwin/browser-offer.swift tests/modules/targets-darwin/default-browser/offer.swift \
             -o "$RUNNER_TEMP/offer-tests"
           "$RUNNER_TEMP/offer-tests"
-          out="$(LC_ALL=C launchctl print gui/4294967294 2>&1 || true)"
-          if [[ "$out" != *"Could not find domain"* && "$out" != *"Domain does not exist"* ]]; then
-            printf 'Unexpected error for missing GUI domain: %s\n' "$out"
-            exit 1
+          if [[ "$(stat -f %u /dev/console)" == "$(id -u)" ]]; then
+            app="$RUNNER_TEMP/Home Manager Default Browser.app"
+            mkdir -p "$app/Contents/MacOS"
+            cp modules/targets/darwin/default-browser.plist "$app/Contents/Info.plist"
+            cp "$RUNNER_TEMP/default-browser" "$app/Contents/MacOS/home-manager-default-browser"
+            open -g -n -W --stderr "$RUNNER_TEMP/app-usage.log" "$app" --args --smoke-test
+            grep -F 'usage: home-manager-default-browser' "$RUNNER_TEMP/app-usage.log"
+          else
+            echo "Aqua launch smoke test skipped because the runner user does not own the console"
           fi
       - name: Lint Swift with native SourceKit
         run: |
