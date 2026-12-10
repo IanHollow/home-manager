@@ -3,34 +3,6 @@ import Foundation
 import Security
 import SystemConfiguration
 
-struct BrowserError: LocalizedError {
-  let message: String
-
-  init(_ message: String) {
-    self.message = message
-  }
-
-  var errorDescription: String? { message }
-}
-
-func canonical(_ url: URL) -> URL {
-  url.standardizedFileURL.resolvingSymlinksInPath()
-}
-
-func sameFile(_ lhs: URL, _ rhs: URL) -> Bool {
-  let left = canonical(lhs)
-  let right = canonical(rhs)
-  if left.path == right.path { return true }
-  var leftInfo = stat()
-  var rightInfo = stat()
-  return stat(left.path, &leftInfo) == 0 && stat(right.path, &rightInfo) == 0
-    && leftInfo.st_dev == rightInfo.st_dev && leftInfo.st_ino == rightInfo.st_ino
-}
-
-func logBrowser(_ message: String) {
-  FileHandle.standardError.write(Data(("home-manager-default-browser: " + message + "\n").utf8))
-}
-
 private func ownsConsole() -> Bool {
   guard getuid() != 0, getuid() == geteuid() else { return false }
   var consoleUID: uid_t = 0
@@ -56,9 +28,14 @@ private func stateLock(_ state: URL, name: String, wait: Bool = false) throws ->
   }
 
   let descriptor = open(
-    state.appendingPathComponent(name).path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+    state.appendingPathComponent(name).path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
   guard descriptor >= 0 else { throw BrowserError("Cannot open state lock") }
-  if flock(descriptor, wait ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 {
+  let operation = wait ? LOCK_EX : LOCK_EX | LOCK_NB
+  var result: Int32
+  repeat {
+    result = flock(descriptor, operation)
+  } while result == -1 && errno == EINTR
+  if result != 0 {
     let busy = !wait && errno == EWOULDBLOCK
     close(descriptor)
     if busy { return -1 }
@@ -106,7 +83,7 @@ struct BrowserHandoff {
     defer { close(publisher) }
     guard sameFile(active, manifest) else { return false }
     let activation = BrowserActivation(manifest: manifest, token: UUID())
-    try JSONEncoder().encode(activation).write(to: ready, options: .atomic)
+    try writeBrowserState(activation, to: ready)
     return true
   }
 
@@ -118,50 +95,24 @@ struct BrowserHandoff {
     guard worker >= 0 else { return }
     defer { close(worker) }
 
-    guard let activation = try current() else { return }
-    let previous: UUID? = try readBrowserCache(handled)
-    guard activation.needsHandling(after: previous) else { return }
-    try JSONEncoder().encode(activation.token).write(to: handled, options: .atomic)
-    try await applyBrowserRequest(handoff: self, activation: activation)
+    guard let session = graphicalConsoleSession(), let activation = try current() else { return }
+    let lastStarted: UUID? = try readBrowserCache(handled)
+    guard activation.token != lastStarted else { return }
+    // Claim this token before processing. A fresh switch publishes its own token.
+    try writeBrowserState(activation.token, to: handled)
+    try await applyBrowserRequest(handoff: self, activation: activation, session: session)
   }
 
   private func acquireWorker() throws -> Int32 {
     let worker = try stateLock(state, name: "lock")
     if worker >= 0 { return worker }
 
-    // At most one helper waits while the current helper receives AppKit's reply.
+    // At most one helper waits for AppKit's reply. It reads the latest activation
+    // after acquiring the worker lock.
     let waiter = try stateLock(state, name: "waiter.lock")
     guard waiter >= 0 else { return -1 }
     defer { close(waiter) }
     logBrowser("A browser check is running. The latest switch will be checked when it finishes.")
     return try stateLock(state, name: "lock", wait: true)
-  }
-}
-
-@main
-private struct DefaultBrowser {
-  @MainActor
-  static func main() async {
-    let args = CommandLine.arguments
-    do {
-      if args.count == 6, args[1] == "--dispatch" {
-        let handoff = BrowserHandoff(
-          active: URL(fileURLWithPath: args[3]), state: URL(fileURLWithPath: args[4]))
-        try handoff.dispatch(app: args[2], manifest: URL(fileURLWithPath: args[5]))
-      } else if args.count == 3 {
-        guard #available(macOS 12.0, *) else {
-          throw BrowserError("macOS 12 or newer is required")
-        }
-        let handoff = BrowserHandoff(
-          active: URL(fileURLWithPath: args[1]), state: URL(fileURLWithPath: args[2]))
-        try await handoff.processLatest()
-      } else {
-        logBrowser("usage: home-manager-default-browser ACTIVE STATE")
-        exit(2)
-      }
-    } catch {
-      logBrowser(error.localizedDescription)
-      exit(1)
-    }
   }
 }

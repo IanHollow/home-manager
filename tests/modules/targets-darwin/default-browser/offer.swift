@@ -8,48 +8,65 @@ enum TestError: Error {
 struct OfferTests {
   @MainActor
   static func main() async throws {
-    try testRecovery()
+    try testRegistration()
+    try await testConsentRecovery()
     try await testRequests()
   }
 
-  private static func testRecovery() throws {
+  private static func testRegistration() throws {
+    let app = URL(fileURLWithPath: "/Applications/Browser.app")
+    let first = BrowserRegistration(app: app, buildFingerprint: Data([1]))
+    let updated = BrowserRegistration(app: app, buildFingerprint: Data([2]))
+    precondition(first.needsRefresh(after: nil, missingHandler: false))
+    precondition(!first.needsRefresh(after: first, missingHandler: false))
+    precondition(updated.needsRefresh(after: first, missingHandler: false))
+    precondition(first.needsRefresh(after: updated, missingHandler: false))
+    precondition(first.needsRefresh(after: first, missingHandler: true))
+
+    let marker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: marker) }
+    try Data("incomplete".utf8).write(to: marker, options: .atomic)
+    let malformedCache: BrowserRegistration? = try readBrowserCache(marker)
+    precondition(malformedCache == nil)
+  }
+
+  @MainActor
+  private static func testConsentRecovery() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: root) }
     let marker = root.appendingPathComponent("pending.json")
-    let missing: UInt32? = try readBrowserState(marker)
-    precondition(missing == nil)
-    try JSONEncoder().encode(UInt32(20)).write(to: marker, options: .atomic)
-    let pending: UInt32? = try readBrowserState(marker)
-    precondition(BrowserConsent.isUnresolved(session: 20, pendingSession: pending))
-    precondition(!BrowserConsent.isUnresolved(session: 21, pendingSession: pending))
-    precondition(!BrowserConsent.isUnresolved(session: 20, pendingSession: nil))
+    let consent = BrowserConsent(state: root)
+    let session: UInt32 = 20
 
-    let firstSwitch = BrowserActivation(manifest: marker, token: UUID())
-    let latestSwitch = BrowserActivation(manifest: marker, token: UUID())
-    precondition(firstSwitch.needsHandling(after: nil))
-    precondition(latestSwitch.needsHandling(after: firstSwitch.token))
-    precondition(!latestSwitch.needsHandling(after: latestSwitch.token))
+    func expectPending(_ expected: Bool, in session: UInt32) throws {
+      let unresolved = try consent.isUnresolved(in: session)
+      precondition(unresolved == expected)
+    }
 
-    let app = URL(fileURLWithPath: "/Applications/Browser.app")
-    let first = BrowserRegistration(app: app, buildFingerprint: Data([1]))
-    let updated = BrowserRegistration(app: app, buildFingerprint: Data([2]))
-    precondition(
-      BrowserRegistration.needsRefresh(expected: first, previous: nil, missingHandler: false))
-    precondition(
-      !BrowserRegistration.needsRefresh(expected: first, previous: first, missingHandler: false))
-    precondition(
-      BrowserRegistration.needsRefresh(expected: updated, previous: first, missingHandler: false))
-    precondition(
-      BrowserRegistration.needsRefresh(expected: first, previous: updated, missingHandler: false))
-    precondition(
-      BrowserRegistration.needsRefresh(expected: first, previous: first, missingHandler: true))
+    try expectPending(false, in: session)
+    try await consent.request(in: session) {
+      try expectPending(true, in: session)
+    }
+    try expectPending(false, in: session)
+
+    do {
+      try await consent.request(in: session) {
+        try expectPending(true, in: session)
+        throw TestError.declined
+      }
+      preconditionFailure("Expected refusal")
+    } catch TestError.declined {
+      try expectPending(false, in: session)
+    }
+
+    try writeBrowserState(session, to: marker)
+    try expectPending(true, in: session)
+    try expectPending(false, in: session + 1)
 
     try Data("incomplete".utf8).write(to: marker, options: .atomic)
-    let malformedCache: BrowserRegistration? = try readBrowserCache(marker)
-    precondition(malformedCache == nil)
     do {
-      let _: UInt32? = try readBrowserState(marker)
+      _ = try consent.isUnresolved(in: session)
       preconditionFailure("A malformed consent marker must prevent another offer")
     } catch is DecodingError {}
   }

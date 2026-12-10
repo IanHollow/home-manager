@@ -31,18 +31,25 @@ with tempfile.TemporaryDirectory() as directory:
     log = root / "worker.log"
     publish(root, active, "first")
 
+    def open_worker(stderr):
+        return [
+            "/usr/bin/open", "-g", "-n", "-W", "--stderr", str(stderr),
+            sys.argv[1], "--args", str(active), str(root),
+        ]
+
     with (root / "lock").open("w") as worker_lock:
         fcntl.flock(worker_lock, fcntl.LOCK_EX)
-        process = subprocess.Popen(
-            ["/usr/bin/open", "-g", "-n", "-W", "--stderr", str(log),
-             sys.argv[1], "--args", str(active), str(root)]
-        )
+        process = subprocess.Popen(open_worker(log))
         try:
             deadline = time.monotonic() + 30
             while not log.exists() or "latest switch will be checked" not in log.read_text():
                 assert process.poll() is None, "Worker exited before queuing"
                 assert time.monotonic() < deadline, "Worker never queued"
                 time.sleep(0.1)
+            assert not handled.exists()
+            publish(root, active, "intermediate")
+            subprocess.run(open_worker(root / "intermediate.log"), check=True, timeout=30)
+            assert "latest switch will be checked" not in (root / "intermediate.log").read_text()
             assert not handled.exists()
             token = publish(root, active, "latest")
         finally:
