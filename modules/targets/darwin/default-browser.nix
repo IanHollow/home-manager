@@ -109,7 +109,6 @@ in
           [
             "linkGeneration"
             "installPackages"
-            "reconcileDarwinApplications"
           ]
           ++ lib.optional copyApps.enable "copyApps"
         )

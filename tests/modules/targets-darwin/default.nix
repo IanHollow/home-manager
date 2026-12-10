@@ -5,6 +5,7 @@ lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
   # https://github.com/nix-community/home-manager/issues/1341#issuecomment-687286866
   #targets-darwin = ./darwin.nix;
   default-browser = ./default-browser;
+  default-browser-linked = ./default-browser/linked.nix;
   default-browser-xdg-enabled = ./default-browser/xdg-enabled.nix;
   terminfo = ./terminfo.nix;
   user-defaults = ./user-defaults;

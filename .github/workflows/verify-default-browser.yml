@@ -60,6 +60,27 @@ jobs:
           else
             echo "Aqua launch smoke test skipped because the runner user does not own the console"
           fi
+      - name: Verify targeted registration across a disposable bundle update
+        run: |
+          set -euo pipefail
+          if [[ "$(stat -f %u /dev/console)" != "$(id -u)" ]]; then
+            echo "Registration smoke test skipped because the runner user does not own the console"
+            exit 0
+          fi
+          fixture="$RUNNER_TEMP/Home Manager Registration Test.app"
+          cp -R "$RUNNER_TEMP/Home Manager Default Browser.app" "$fixture"
+          plist="$fixture/Contents/Info.plist"
+          plutil -replace CFBundleIdentifier -string org.nix-community.home.registration-smoke "$plist"
+          plutil -insert CFBundleVersion -string 1 "$plist"
+          plutil -insert CFBundleURLTypes -json '[{"CFBundleURLSchemes":["hm-registration-test-v1"]}]' "$plist"
+          codesign --sign - --force "$fixture"
+          xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors \
+            .github/scripts/browser-registration-smoke.swift -o "$RUNNER_TEMP/registration-smoke"
+          "$RUNNER_TEMP/registration-smoke" "$fixture" hm-registration-test-v1
+          plutil -replace CFBundleVersion -string 2 "$plist"
+          plutil -replace CFBundleURLTypes -json '[{"CFBundleURLSchemes":["hm-registration-test-v2"]}]' "$plist"
+          codesign --sign - --force "$fixture"
+          "$RUNNER_TEMP/registration-smoke" "$fixture" hm-registration-test-v2
       - name: Build and run targeted Home Manager tests
         run: nix run .#tests -- default-browser
       - name: Lint Swift with native SourceKit

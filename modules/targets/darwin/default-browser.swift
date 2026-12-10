@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import Darwin
 import Foundation
 import Security
@@ -44,8 +45,12 @@ private struct Browser: Equatable {
     }
 
     executable = contents.appendingPathComponent("MacOS").appendingPathComponent(executableName)
-    guard FileManager.default.isExecutableFile(atPath: executable.path) else {
-      throw BrowserError("App executable unavailable at \(executable.path)")
+    let executableFile = canonical(executable)
+    guard try executableFile.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+      FileManager.default.isExecutableFile(atPath: executableFile.path),
+      Bundle(url: self.url)?.executableArchitectures?.isEmpty == false
+    else {
+      throw BrowserError("App executable is missing or is not runnable code at \(executable.path)")
     }
     self.identifier = identifier
     self.version = version
@@ -139,12 +144,11 @@ private func stateLock(_ state: URL) throws -> Int32 {
 
 @MainActor
 private struct BrowserRoutes {
-  static let schemes = ["http", "https"]
   let target: URL
   private let workspace = NSWorkspace.shared
 
   init(browser: Browser) throws {
-    guard Set(Self.schemes).isSubset(of: browser.schemes) else {
+    guard Set(webSchemes).isSubset(of: browser.schemes) else {
       throw BrowserError("Selected app does not declare both HTTP and HTTPS")
     }
     target = browser.url
@@ -165,7 +169,7 @@ private struct BrowserRoutes {
 
   func report() -> Bool {
     var allMatch = true
-    for scheme in Self.schemes {
+    for scheme in webSchemes {
       let selected = handler(scheme)
       if !matches(selected) {
         allMatch = false
@@ -175,13 +179,40 @@ private struct BrowserRoutes {
     return allMatch
   }
 
-  func checkRegistration() throws {
-    for scheme in Self.schemes where !matchesScheme(scheme) {
-      guard let url = URL(string: "\(scheme)://example.invalid/"),
-        workspace.urlsForApplications(toOpen: url).contains(where: { matches($0) })
-      else {
-        throw BrowserError("Installed browser is not registered for \(scheme) at \(target.path)")
-      }
+  private func missingRegistration() -> String? {
+    webSchemes.first { scheme in
+      guard let url = URL(string: "\(scheme)://example.invalid/") else { return true }
+      return !workspace.urlsForApplications(toOpen: url).contains(where: { matches($0) })
+    }
+  }
+
+  func prepareRegistration(
+    expectedSignature: Data?,
+    state: URL,
+    verifyTarget: () throws -> Void
+  ) throws {
+    let cached = state.appendingPathComponent("registration.json")
+    let expected = expectedSignature.map { BrowserRegistration(app: target, codeIdentity: $0) }
+    let previous: BrowserRegistration? = try readBrowserState(cached)
+    guard
+      BrowserRegistration.needsRefresh(
+        expected: expected, previous: previous, missingHandler: missingRegistration() != nil
+      )
+    else { return }
+
+    // The stock installers materialize the bundle. Refresh only the selected
+    // app if discovery lagged or the managed build changed.
+    try verifyTarget()
+    let status = LSRegisterURL(target as CFURL, true)
+    guard status == 0 else {
+      throw BrowserError(
+        "Could not refresh Launch Services registration at \(target.path): \(status)")
+    }
+    if let scheme = missingRegistration() {
+      throw BrowserError("Installed browser is not registered for \(scheme) at \(target.path)")
+    }
+    if let expected {
+      try JSONEncoder().encode(expected).write(to: cached, options: .atomic)
     }
   }
 
@@ -222,14 +253,6 @@ private func expectedIdentity(sourcePath: String?, installed: Browser) throws ->
   return try source.codeIdentity(verify: false)
 }
 
-private func pendingSession(_ marker: URL) throws -> SecuritySessionId? {
-  do {
-    return try JSONDecoder().decode(SecuritySessionId.self, from: Data(contentsOf: marker))
-  } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-    return nil
-  }
-}
-
 private func dispatch(app: String, active: String, state: String, manifest: String) throws {
   guard ownsConsole() else {
     log("No active desktop for this user. The next graphical switch will check again.")
@@ -242,6 +265,14 @@ private func dispatch(app: String, active: String, state: String, manifest: Stri
     return
   }
   close(lock)
+
+  if let session = graphicalConsoleSession() {
+    let pending: SecuritySessionId? = try readBrowserState(
+      stateURL.appendingPathComponent("pending.json"))
+    if BrowserConsent.isUnresolved(session: session, pendingSession: pending) {
+      log("An earlier request exited without recording its result. Checking the current handlers.")
+    }
+  }
 
   let launcher = Process()
   launcher.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -285,24 +316,38 @@ private func apply(active: URL, state: URL, manifest: URL) async throws {
   }
 
   try checkTarget()
-  if BrowserRoutes.schemes.allSatisfy(routes.matchesScheme) { return }
+  try routes.prepareRegistration(expectedSignature: expectedSignature, state: state) {
+    try checkTarget(verify: true)
+  }
+  if webSchemes.allSatisfy(routes.matchesScheme) { return }
 
   let marker = state.appendingPathComponent("pending.json")
-  if try pendingSession(marker) == session {
+  let pending: SecuritySessionId? = try readBrowserState(marker)
+  if BrowserConsent.isUnresolved(session: session, pendingSession: pending) {
     log(
       "An earlier request did not complete. Resolve the macOS dialog or sign out before retrying.")
     return
   }
 
-  try routes.checkRegistration()
-  try checkTarget(verify: true)
+  try await submitOffer(routes: routes, marker: marker, session: session, checkTarget: checkTarget)
+}
+
+@available(macOS 12.0, *)
+@MainActor
+private func submitOffer(
+  routes: BrowserRoutes,
+  marker: URL,
+  session: SecuritySessionId,
+  checkTarget: (Bool) throws -> Void
+) async throws {
+  try checkTarget(true)
   do {
     try await requestBrowserHandlers(
       matches: routes.matchesScheme,
       set: { scheme in
-        try checkTarget()
+        try checkTarget(false)
         try await routes.request(scheme, marker: marker, session: session)
-        try checkTarget()
+        try checkTarget(false)
       }
     )
   } catch {

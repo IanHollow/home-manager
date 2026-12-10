@@ -1,3 +1,5 @@
+import Foundation
+
 enum TestError: Error {
   case declined
 }
@@ -6,7 +8,38 @@ enum TestError: Error {
 struct OfferTests {
   @MainActor
   static func main() async throws {
+    try testRecovery()
     try await testRequests()
+  }
+
+  private static func testRecovery() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let marker = root.appendingPathComponent("pending.json")
+    let missing: UInt32? = try readBrowserState(marker)
+    precondition(missing == nil)
+    try JSONEncoder().encode(UInt32(20)).write(to: marker, options: .atomic)
+    let pending: UInt32? = try readBrowserState(marker)
+    precondition(BrowserConsent.isUnresolved(session: 20, pendingSession: pending))
+    precondition(!BrowserConsent.isUnresolved(session: 21, pendingSession: pending))
+    precondition(!BrowserConsent.isUnresolved(session: 20, pendingSession: nil))
+
+    let app = URL(fileURLWithPath: "/Applications/Browser.app")
+    let first = BrowserRegistration(app: app, codeIdentity: Data([1]))
+    let updated = BrowserRegistration(app: app, codeIdentity: Data([2]))
+    precondition(
+      BrowserRegistration.needsRefresh(expected: first, previous: nil, missingHandler: false))
+    precondition(
+      !BrowserRegistration.needsRefresh(expected: first, previous: first, missingHandler: false))
+    precondition(
+      BrowserRegistration.needsRefresh(expected: updated, previous: first, missingHandler: false))
+    precondition(
+      BrowserRegistration.needsRefresh(expected: first, previous: updated, missingHandler: false))
+    precondition(
+      BrowserRegistration.needsRefresh(expected: first, previous: first, missingHandler: true))
+    precondition(
+      !BrowserRegistration.needsRefresh(expected: nil, previous: first, missingHandler: false))
   }
 
   @MainActor

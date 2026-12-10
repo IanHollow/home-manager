@@ -1,4 +1,4 @@
-{ config, ... }:
+{ config, pkgs, ... }:
 {
   xdg = {
     enable = true;
@@ -9,7 +9,14 @@
 
   nmt.script = ''
     request='home-files/Library/Application Support/Home Manager/default-browser.json'
-    assertFileContains "$request" '/Applications/Browser.app'
+    assertFileContent "$request" ${
+      pkgs.writeText "expected-browser-request.json" (
+        builtins.toJSON {
+          destination = "/Applications/Browser.app";
+          source = null;
+        }
+      )
+    }
     assertFileContains activate '/Library/Application Support/Home Manager/default-browser.json'
   '';
 }
