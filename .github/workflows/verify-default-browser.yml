@@ -24,31 +24,30 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v32
-      - name: Compile for the Nixpkgs deployment floor and run safe smoke tests
+      - name: Build the Nix helper and run safe smoke tests
         run: |
           set -euo pipefail
           sw_vers
           version="$(sw_vers -productVersion)"
           test "${version%%.*}" = "$EXPECTED_MACOS_MAJOR"
           uname -m
-          xcrun swiftc --version
+          helper="$(nix build --impure --no-link --print-out-paths --no-write-lock-file --expr '
+            let
+              hm = builtins.getFlake (toString ./.);
+              pkgs = hm.inputs.nixpkgs.legacyPackages.${builtins.currentSystem};
+            in pkgs.callPackage ./modules/targets/darwin/default-browser-package.nix {}
+          ')"
           floor="$(nix eval --impure --raw --no-write-lock-file --expr '
             let hm = builtins.getFlake (toString ./.);
-            in hm.inputs.nixpkgs.legacyPackages.aarch64-darwin.stdenv.hostPlatform.darwinMinVersion
+            in hm.inputs.nixpkgs.legacyPackages.${builtins.currentSystem}.stdenv.hostPlatform.darwinMinVersion
           ')"
-          target="$(uname -m)-apple-macosx$floor"
-          app="$RUNNER_TEMP/Home Manager Default Browser.app"
-          mkdir -p "$app/Contents/MacOS"
-          nix eval --impure --raw --no-write-lock-file --expr '
-            let hm = builtins.getFlake (toString ./.);
-            in hm.inputs.nixpkgs.lib.generators.toPlist { escape = true; } (import ./modules/targets/darwin/default-browser-info.nix)
-          ' > "$app/Contents/Info.plist"
+          set -- "$helper"/Applications/*.app
+          test "$#" = 1
+          app="$1"
+          printf 'BROWSER_HELPER_APP=%s\n' "$app" >> "$GITHUB_ENV"
           plutil -lint "$app/Contents/Info.plist"
-          binary="$app/Contents/MacOS/home-manager-default-browser"
-          xcrun swiftc -target "$target" -parse-as-library -swift-version 6 -warnings-as-errors \
-            modules/targets/darwin/default-browser.swift modules/targets/darwin/browser-offer.swift \
-            modules/targets/darwin/browser-activation.swift \
-            -o "$binary"
+          binary="$helper/bin/home-manager-default-browser"
+          test "$binary" -ef "$app/Contents/MacOS/home-manager-default-browser"
           minos="$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" {print $2}')"
           test "$minos" = "$floor"
           status=0
@@ -68,7 +67,7 @@ jobs:
             echo "Activation handoff smoke test skipped because the runner user does not own the console"
             exit 0
           fi
-          python3 .github/scripts/browser-handoff-smoke.py "$RUNNER_TEMP/Home Manager Default Browser.app"
+          python3 .github/scripts/browser-handoff-smoke.py "$BROWSER_HELPER_APP"
       - name: Verify targeted registration across a disposable bundle update
         run: |
           set -euo pipefail
@@ -77,7 +76,8 @@ jobs:
             exit 0
           fi
           fixture="$RUNNER_TEMP/Home Manager Registration Test.app"
-          cp -R "$RUNNER_TEMP/Home Manager Default Browser.app" "$fixture"
+          cp -R "$BROWSER_HELPER_APP" "$fixture"
+          chmod -R u+w "$fixture"
           plist="$fixture/Contents/Info.plist"
           plutil -replace CFBundleIdentifier -string org.nix-community.home.registration-smoke "$plist"
           plutil -insert CFBundleVersion -string 1 "$plist"
