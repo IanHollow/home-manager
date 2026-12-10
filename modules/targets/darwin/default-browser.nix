@@ -8,9 +8,8 @@
 let
   cfg = config.targets.darwin.defaultBrowser;
   enabled = cfg.package != null || cfg.applicationPath != null;
-  appName =
-    if cfg.applicationName != null then cfg.applicationName else cfg.package.meta.mainDarwinApp or null;
-  validName = appName != null && builtins.match "[^/]+[.]app" appName != null;
+  appName = cfg.package.meta.mainDarwinApp or null;
+  validName = builtins.isString appName && builtins.match "[^/]+[.]app" appName != null;
   inherit (config.targets.darwin) copyApps linkApps;
   installer = if copyApps.enable then copyApps else linkApps;
   inferred = cfg.applicationPath == null;
@@ -64,14 +63,6 @@ in
         package's `meta.mainDarwinApp` supplies the bundle filename.
       '';
     };
-    applicationName = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      description = ''
-        Top-level app bundle filename within the package's Applications
-        directory. Overrides `meta.mainDarwinApp`.
-      '';
-    };
     applicationPath = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -88,11 +79,7 @@ in
       (lib.hm.assertions.assertPlatform "targets.darwin.defaultBrowser" pkgs lib.platforms.darwin)
       {
         assertion = cfg.package == null || validName;
-        message = "targets.darwin.defaultBrowser.package needs meta.mainDarwinApp or an explicit applicationName ending in .app.";
-      }
-      {
-        assertion = cfg.applicationName == null || cfg.package != null;
-        message = "targets.darwin.defaultBrowser.applicationName requires package.";
+        message = "targets.darwin.defaultBrowser.package must provide a top-level .app name in meta.mainDarwinApp. For an app without metadata, set applicationPath by itself.";
       }
       {
         assertion = inferred || (lib.hasPrefix "/" destination && lib.hasSuffix ".app" destination);
