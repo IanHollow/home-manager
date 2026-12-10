@@ -28,6 +28,7 @@ let
   activeRequest = "${supportDirectory}/default-browser.json";
   state = "${supportDirectory}/default-browser";
   appNameForWorker = "Home Manager Default Browser.app";
+  infoPlist = pkgs.writeText "Info.plist" (import ./default-browser-info.nix lib);
   request = pkgs.writeText "home-manager-default-browser.json" (
     builtins.toJSON {
       inherit source destination;
@@ -45,7 +46,7 @@ let
       ''
         contents="$out/libexec/${appNameForWorker}/Contents"
         mkdir -p "$out/bin" "$contents/MacOS"
-        cp ${./default-browser.plist} "$contents/Info.plist"
+        cp ${infoPlist} "$contents/Info.plist"
         swiftc -target ${pkgs.stdenv.hostPlatform.darwinArch}-apple-macosx${pkgs.stdenv.hostPlatform.darwinMinVersion} \
           -parse-as-library -swift-version 6 -warnings-as-errors -O ${./default-browser.swift} ${./browser-offer.swift} \
           -o "$contents/MacOS/home-manager-default-browser"

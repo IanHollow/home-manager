@@ -28,16 +28,6 @@ jobs:
             modules/targets/darwin/browser-offer.swift tests/modules/targets-darwin/default-browser/offer.swift \
             -o "$RUNNER_TEMP/offer-tests"
           "$RUNNER_TEMP/offer-tests"
-          if [[ "$(stat -f %u /dev/console)" == "$(id -u)" ]]; then
-            app="$RUNNER_TEMP/Home Manager Default Browser.app"
-            mkdir -p "$app/Contents/MacOS"
-            cp modules/targets/darwin/default-browser.plist "$app/Contents/Info.plist"
-            cp "$RUNNER_TEMP/default-browser" "$app/Contents/MacOS/home-manager-default-browser"
-            open -g -n -W --stderr "$RUNNER_TEMP/app-usage.log" "$app" --args --smoke-test
-            grep -F 'usage: home-manager-default-browser' "$RUNNER_TEMP/app-usage.log"
-          else
-            echo "Aqua launch smoke test skipped because the runner user does not own the console"
-          fi
       - name: Lint Swift with native SourceKit
         run: |
           command -v swiftlint >/dev/null || brew install swiftlint
@@ -53,3 +43,18 @@ jobs:
       - uses: cachix/install-nix-action@v32
       - name: Build and run targeted Darwin Home Manager test
         run: nix run .#tests -- default-browser
+      - name: Check generated plist and smoke-test Aqua launch
+        run: |
+          set -euo pipefail
+          if [[ "$(stat -f %u /dev/console)" == "$(id -u)" ]]; then
+            app="$RUNNER_TEMP/Home Manager Default Browser.app"
+            mkdir -p "$app/Contents/MacOS"
+            nix eval --impure --raw --expr 'let hm = builtins.getFlake (toString ./.); in import ./modules/targets/darwin/default-browser-info.nix hm.inputs.nixpkgs.lib' > "$app/Contents/Info.plist"
+            xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors \
+              modules/targets/darwin/default-browser.swift modules/targets/darwin/browser-offer.swift \
+              -o "$app/Contents/MacOS/home-manager-default-browser"
+            open -g -n -W --stderr "$RUNNER_TEMP/app-usage.log" "$app" --args --smoke-test
+            grep -F 'usage: home-manager-default-browser' "$RUNNER_TEMP/app-usage.log"
+          else
+            echo "Aqua launch smoke test skipped because the runner user does not own the console"
+          fi
