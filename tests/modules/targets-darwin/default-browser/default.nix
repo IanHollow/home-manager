@@ -7,6 +7,15 @@ let
   package = pkgs.runCommand "test-browser" { meta.mainDarwinApp = "Test Browser (Beta).app"; } ''
     mkdir -p "$out/Applications/Test Browser (Beta).app"
   '';
+  offerTests =
+    realPkgs.runCommandCC "default-browser-offer-tests" { nativeBuildInputs = [ realPkgs.swift ]; }
+      ''
+        mkdir -p "$out/bin"
+        swiftc -target ${realPkgs.stdenv.hostPlatform.darwinArch}-apple-macosx${realPkgs.stdenv.hostPlatform.darwinMinVersion} \
+          -parse-as-library -swift-version 6 -warnings-as-errors \
+          ${../../../../modules/targets/darwin/browser-offer.swift} ${./offer.swift} \
+          -o "$out/bin/offer-tests"
+      '';
 in
 {
   home.stateVersion = "25.11";
@@ -24,8 +33,6 @@ in
     assertFileContains activate 'Home Manager Default Browser.app'
     assertFileContains activate '/Library/Application Support/Home Manager/default-browser.json'
 
-    ${realPkgs.swift}/bin/swiftc -parse-as-library -swift-version 6 -warnings-as-errors \
-      ${../../../../modules/targets/darwin/browser-offer.swift} ${./offer.swift} -o offer-tests
-    ./offer-tests
+    ${offerTests}/bin/offer-tests
   '';
 }
