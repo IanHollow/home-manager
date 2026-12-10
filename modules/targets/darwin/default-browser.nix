@@ -23,8 +23,10 @@ let
       "${config.home.homeDirectory}/${installer.directory}/${appName}"
     else
       cfg.applicationPath;
-  activeRequest = "${config.xdg.configHome}/home-manager/default-browser.json";
-  state = "${config.xdg.stateHome}/home-manager/default-browser";
+  # Keep the consent receipt at the same location when XDG settings change.
+  supportDirectory = "${config.home.homeDirectory}/Library/Application Support/Home Manager";
+  activeRequest = "${supportDirectory}/default-browser.json";
+  state = "${supportDirectory}/default-browser";
   request = pkgs.writeText "home-manager-default-browser.json" (
     builtins.toJSON {
       inherit source destination;
