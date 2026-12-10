@@ -25,9 +25,15 @@ struct OfferTests {
     precondition(!BrowserConsent.isUnresolved(session: 21, pendingSession: pending))
     precondition(!BrowserConsent.isUnresolved(session: 20, pendingSession: nil))
 
+    let firstSwitch = BrowserActivation(manifest: marker, token: UUID())
+    let latestSwitch = BrowserActivation(manifest: marker, token: UUID())
+    precondition(firstSwitch.needsHandling(after: nil))
+    precondition(latestSwitch.needsHandling(after: firstSwitch.token))
+    precondition(!latestSwitch.needsHandling(after: latestSwitch.token))
+
     let app = URL(fileURLWithPath: "/Applications/Browser.app")
-    let first = BrowserRegistration(app: app, codeIdentity: Data([1]))
-    let updated = BrowserRegistration(app: app, codeIdentity: Data([2]))
+    let first = BrowserRegistration(app: app, buildFingerprint: Data([1]))
+    let updated = BrowserRegistration(app: app, buildFingerprint: Data([2]))
     precondition(
       BrowserRegistration.needsRefresh(expected: first, previous: nil, missingHandler: false))
     precondition(
@@ -38,8 +44,14 @@ struct OfferTests {
       BrowserRegistration.needsRefresh(expected: first, previous: updated, missingHandler: false))
     precondition(
       BrowserRegistration.needsRefresh(expected: first, previous: first, missingHandler: true))
-    precondition(
-      !BrowserRegistration.needsRefresh(expected: nil, previous: first, missingHandler: false))
+
+    try Data("incomplete".utf8).write(to: marker, options: .atomic)
+    let malformedCache: BrowserRegistration? = try readBrowserCache(marker)
+    precondition(malformedCache == nil)
+    do {
+      let _: UInt32? = try readBrowserState(marker)
+      preconditionFailure("A malformed consent marker must prevent another offer")
+    } catch is DecodingError {}
   }
 
   @MainActor

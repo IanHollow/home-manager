@@ -41,12 +41,13 @@ jobs:
           mkdir -p "$app/Contents/MacOS"
           nix eval --impure --raw --no-write-lock-file --expr '
             let hm = builtins.getFlake (toString ./.);
-            in import ./modules/targets/darwin/default-browser-info.nix hm.inputs.nixpkgs.lib
+            in hm.inputs.nixpkgs.lib.generators.toPlist { escape = true; } (import ./modules/targets/darwin/default-browser-info.nix)
           ' > "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
           binary="$app/Contents/MacOS/home-manager-default-browser"
           xcrun swiftc -target "$target" -parse-as-library -swift-version 6 -warnings-as-errors \
             modules/targets/darwin/default-browser.swift modules/targets/darwin/browser-offer.swift \
+            modules/targets/darwin/browser-activation.swift \
             -o "$binary"
           minos="$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" {print $2}')"
           test "$minos" = "$floor"
@@ -60,6 +61,14 @@ jobs:
           else
             echo "Aqua launch smoke test skipped because the runner user does not own the console"
           fi
+      - name: Verify an overlapping activation checks the latest request
+        run: |
+          set -euo pipefail
+          if [[ "$(stat -f %u /dev/console)" != "$(id -u)" ]]; then
+            echo "Activation handoff smoke test skipped because the runner user does not own the console"
+            exit 0
+          fi
+          python3 .github/scripts/browser-handoff-smoke.py "$RUNNER_TEMP/Home Manager Default Browser.app"
       - name: Verify targeted registration across a disposable bundle update
         run: |
           set -euo pipefail
@@ -87,6 +96,7 @@ jobs:
         run: |
           command -v swiftlint >/dev/null || brew install swiftlint
           swiftlint lint --strict --no-cache \
+            modules/targets/darwin/browser-activation.swift \
             modules/targets/darwin/browser-offer.swift \
             modules/targets/darwin/default-browser.swift \
             tests/modules/targets-darwin/default-browser/offer.swift

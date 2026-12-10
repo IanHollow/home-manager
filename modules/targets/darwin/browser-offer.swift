@@ -2,14 +2,21 @@ import Foundation
 
 let webSchemes = ["http", "https"]
 
+struct BrowserActivation: Codable, Equatable {
+  let manifest: URL
+  let token: UUID
+
+  func needsHandling(after previous: UUID?) -> Bool { token != previous }
+}
+
 struct BrowserRegistration: Codable, Equatable {
   let app: URL
-  let codeIdentity: Data
+  let buildFingerprint: Data
 
   static func needsRefresh(
-    expected: BrowserRegistration?, previous: BrowserRegistration?, missingHandler: Bool
+    expected: BrowserRegistration, previous: BrowserRegistration?, missingHandler: Bool
   ) -> Bool {
-    missingHandler || (expected != nil && expected != previous)
+    missingHandler || expected != previous
   }
 }
 
@@ -23,6 +30,15 @@ func readBrowserState<Value: Decodable>(_ marker: URL) throws -> Value? {
   do {
     return try JSONDecoder().decode(Value.self, from: Data(contentsOf: marker))
   } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+    return nil
+  }
+}
+
+// A malformed cache can be rebuilt. Consent markers use the strict reader.
+func readBrowserCache<Value: Decodable>(_ marker: URL) throws -> Value? {
+  do {
+    return try readBrowserState(marker)
+  } catch is DecodingError {
     return nil
   }
 }

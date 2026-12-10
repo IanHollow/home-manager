@@ -7,50 +7,40 @@
 
 let
   cfg = config.targets.darwin.defaultBrowser;
-  enabled = cfg.package != null || cfg.applicationPath != null;
-  appName = cfg.package.meta.mainDarwinApp or null;
-  validName = builtins.isString appName && builtins.match "[^/]+[.]app" appName != null;
+  inherit (cfg) package applicationPath;
+  inherit (config.home) homeDirectory;
   inherit (config.targets.darwin) copyApps linkApps;
-  installer = if copyApps.enable then copyApps else linkApps;
-  inferred = cfg.applicationPath == null;
-  # Older Nixpkgs releases can supply the bundle name without the library helper.
-  getDarwinApp =
-    lib.getDarwinApp' or (package: name: "${lib.getOutput "out" package}/Applications/${name}");
-  source = if cfg.package != null && validName then getDarwinApp cfg.package appName else null;
-  destination =
-    if inferred && validName then
-      "${config.home.homeDirectory}/${installer.directory}/${appName}"
+
+  inferPath = applicationPath == null;
+  appName = package.meta.mainDarwinApp or null;
+  validAppName = builtins.isString appName && builtins.match "[^/]+[.]app" appName != null;
+  installer =
+    if copyApps.enable then
+      copyApps
+    else if linkApps.enable then
+      linkApps
     else
-      cfg.applicationPath;
-  # Keep the consent receipt at the same location when XDG settings change.
-  supportDirectory = "${config.home.homeDirectory}/Library/Application Support/Home Manager";
-  activeRequest = "${supportDirectory}/default-browser.json";
-  state = "${supportDirectory}/default-browser";
-  appNameForWorker = "Home Manager Default Browser.app";
-  infoPlist = pkgs.writeText "Info.plist" (import ./default-browser-info.nix lib);
+      null;
+
+  # Older Nixpkgs releases support the metadata without providing this helper.
+  getDarwinApp = lib.getDarwinApp' or (pkg: name: "${lib.getOutput "out" pkg}/Applications/${name}");
+
   request = pkgs.writeText "home-manager-default-browser.json" (
     builtins.toJSON {
-      inherit source destination;
+      source = if validAppName then getDarwinApp package appName else null;
+      destination =
+        if inferPath && validAppName && installer != null then
+          "${homeDirectory}/${installer.directory}/${appName}"
+        else
+          applicationPath;
     }
   );
-  worker =
-    pkgs.runCommandCC "home-manager-default-browser"
-      {
-        nativeBuildInputs = [ pkgs.swift ];
-        meta = {
-          platforms = lib.platforms.darwin;
-          mainProgram = "home-manager-default-browser";
-        };
-      }
-      ''
-        contents="$out/libexec/${appNameForWorker}/Contents"
-        mkdir -p "$out/bin" "$contents/MacOS"
-        cp ${infoPlist} "$contents/Info.plist"
-        swiftc -target ${pkgs.stdenv.hostPlatform.darwinArch}-apple-macosx${pkgs.stdenv.hostPlatform.darwinMinVersion} \
-          -parse-as-library -swift-version 6 -warnings-as-errors -O ${./default-browser.swift} ${./browser-offer.swift} \
-          -o "$contents/MacOS/home-manager-default-browser"
-        ln -s "../libexec/${appNameForWorker}/Contents/MacOS/home-manager-default-browser" "$out/bin/home-manager-default-browser"
-      '';
+
+  worker = pkgs.callPackage ./default-browser-package.nix { };
+  support = "${homeDirectory}/Library/Application Support/Home Manager";
+  activeRequest = "${support}/default-browser.json";
+  stateDirectory = "${support}/default-browser";
+
 in
 {
   options.targets.darwin.defaultBrowser = {
@@ -77,26 +67,27 @@ in
     };
   };
 
-  config = lib.mkIf enabled {
+  config = lib.mkIf (package != null || applicationPath != null) {
     assertions = [
       (lib.hm.assertions.assertPlatform "targets.darwin.defaultBrowser" pkgs lib.platforms.darwin)
       {
-        assertion = cfg.package == null || validName;
+        assertion = package == null || validAppName;
         message = "targets.darwin.defaultBrowser.package must provide a top-level .app name in meta.mainDarwinApp. For an app without metadata, set applicationPath by itself.";
       }
       {
-        assertion = inferred || (lib.hasPrefix "/" destination && lib.hasSuffix ".app" destination);
+        assertion =
+          inferPath || (lib.hasPrefix "/" applicationPath && lib.hasSuffix ".app" applicationPath);
         message = "targets.darwin.defaultBrowser.applicationPath must be an absolute .app path.";
       }
       {
-        assertion = !inferred || (copyApps.enable || linkApps.enable);
+        assertion = !inferPath || installer != null;
         message = "targets.darwin.defaultBrowser requires copyApps, linkApps, or an explicit applicationPath.";
       }
       {
         assertion =
-          !inferred
+          !inferPath
           || lib.any (
-            package: toString (lib.getOutput "out" package) == toString (lib.getOutput "out" cfg.package)
+            installed: toString (lib.getOutput "out" installed) == toString (lib.getOutput "out" package)
           ) config.home.packages;
         message = "targets.darwin.defaultBrowser.package must be in home.packages when inferring its installed path.";
       }
@@ -113,20 +104,14 @@ in
           ++ lib.optional copyApps.enable "copyApps"
         )
         ''
-          run mkdir -p -m 700 ${lib.escapeShellArg state}
-          run ln -sfnT ${
-            lib.escapeShellArgs [
-              request
-              "${state}/ready.json"
-            ]
-          }
+          run mkdir -p -m 700 ${lib.escapeShellArg stateDirectory}
           if ! run ${
             lib.escapeShellArgs [
               (lib.getExe worker)
               "--dispatch"
-              "${worker}/libexec/${appNameForWorker}"
+              (getDarwinApp worker worker.meta.mainDarwinApp)
               activeRequest
-              state
+              stateDirectory
               request
             ]
           }; then
