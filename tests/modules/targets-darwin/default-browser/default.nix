@@ -20,7 +20,7 @@ in
     assertFileExists "$request"
     assertFileContains "$request" 'Applications/Managed/Test Browser (Beta).app'
 
-    assertFileContains activate '--dispatch'
+    assertFileContains activate ' --dispatch '
     assertFileContains activate 'Home Manager Default Browser.app'
     assertFileContains activate '/Library/Application Support/Home Manager/default-browser.json'
 

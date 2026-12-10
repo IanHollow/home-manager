@@ -70,6 +70,9 @@ in
       description = ''
         Absolute path to the installed browser. Overrides the destination
         inferred from the package and Home Manager app installer.
+
+        The browser helper uses the macOS deployment target of the selected
+        Nixpkgs platform.
       '';
     };
   };

@@ -300,9 +300,9 @@ private func apply(active: URL, state: URL, manifest: URL) async throws {
     try await requestBrowserHandlers(
       matches: routes.matchesScheme,
       set: { scheme in
-        try checkTarget(false)
+        try checkTarget()
         try await routes.request(scheme, marker: marker, session: session)
-        try checkTarget(false)
+        try checkTarget()
       }
     )
   } catch {

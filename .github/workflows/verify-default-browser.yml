@@ -5,29 +5,63 @@ on:
 permissions:
   contents: read
 jobs:
-  swift:
-    runs-on: macos-15
-    timeout-minutes: 10
+  browser:
+    name: macOS ${{ matrix.major }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            major: 15
+          - runner: macos-26
+            major: 26
+          - runner: xcode-27
+            major: 27
+    timeout-minutes: 25
+    env:
+      EXPECTED_MACOS_MAJOR: ${{ matrix.major }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Compile against the macOS SDK and run without changing defaults
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - name: Compile for the Nixpkgs deployment floor and run safe smoke tests
         run: |
           set -euo pipefail
           sw_vers
+          version="$(sw_vers -productVersion)"
+          test "${version%%.*}" = "$EXPECTED_MACOS_MAJOR"
           uname -m
           xcrun swiftc --version
-          target="$(uname -m)-apple-macosx12.0"
+          floor="$(nix eval --impure --raw --no-write-lock-file --expr '
+            let hm = builtins.getFlake (toString ./.);
+            in hm.inputs.nixpkgs.legacyPackages.aarch64-darwin.stdenv.hostPlatform.darwinMinVersion
+          ')"
+          target="$(uname -m)-apple-macosx$floor"
+          app="$RUNNER_TEMP/Home Manager Default Browser.app"
+          mkdir -p "$app/Contents/MacOS"
+          nix eval --impure --raw --no-write-lock-file --expr '
+            let hm = builtins.getFlake (toString ./.);
+            in import ./modules/targets/darwin/default-browser-info.nix hm.inputs.nixpkgs.lib
+          ' > "$app/Contents/Info.plist"
+          plutil -lint "$app/Contents/Info.plist"
+          binary="$app/Contents/MacOS/home-manager-default-browser"
           xcrun swiftc -target "$target" -parse-as-library -swift-version 6 -warnings-as-errors \
             modules/targets/darwin/default-browser.swift modules/targets/darwin/browser-offer.swift \
-            -o "$RUNNER_TEMP/default-browser"
+            -o "$binary"
+          minos="$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" {print $2}')"
+          test "$minos" = "$floor"
           status=0
-          "$RUNNER_TEMP/default-browser" > "$RUNNER_TEMP/browser-usage.log" 2>&1 || status=$?
+          "$binary" > "$RUNNER_TEMP/browser-usage.log" 2>&1 || status=$?
           test "$status" = 2
-          grep -q 'usage: home-manager-default-browser' "$RUNNER_TEMP/browser-usage.log"
-          xcrun swiftc -target "$target" -parse-as-library -swift-version 6 -warnings-as-errors \
-            modules/targets/darwin/browser-offer.swift tests/modules/targets-darwin/default-browser/offer.swift \
-            -o "$RUNNER_TEMP/offer-tests"
-          "$RUNNER_TEMP/offer-tests"
+          grep -F 'usage: home-manager-default-browser' "$RUNNER_TEMP/browser-usage.log"
+          if [[ "$(stat -f %u /dev/console)" == "$(id -u)" ]]; then
+            open -g -n -W --stderr "$RUNNER_TEMP/app-usage.log" "$app" --args --smoke-test
+            grep -F 'usage: home-manager-default-browser' "$RUNNER_TEMP/app-usage.log"
+          else
+            echo "Aqua launch smoke test skipped because the runner user does not own the console"
+          fi
+      - name: Build and run targeted Home Manager tests
+        run: nix run .#tests -- default-browser
       - name: Lint Swift with native SourceKit
         run: |
           command -v swiftlint >/dev/null || brew install swiftlint
@@ -35,26 +69,3 @@ jobs:
             modules/targets/darwin/browser-offer.swift \
             modules/targets/darwin/default-browser.swift \
             tests/modules/targets-darwin/default-browser/offer.swift
-  home-manager:
-    runs-on: macos-15
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v32
-      - name: Build and run targeted Darwin Home Manager test
-        run: nix run .#tests -- default-browser
-      - name: Check generated plist and smoke-test Aqua launch
-        run: |
-          set -euo pipefail
-          if [[ "$(stat -f %u /dev/console)" == "$(id -u)" ]]; then
-            app="$RUNNER_TEMP/Home Manager Default Browser.app"
-            mkdir -p "$app/Contents/MacOS"
-            nix eval --impure --raw --expr 'let hm = builtins.getFlake (toString ./.); in import ./modules/targets/darwin/default-browser-info.nix hm.inputs.nixpkgs.lib' > "$app/Contents/Info.plist"
-            xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors \
-              modules/targets/darwin/default-browser.swift modules/targets/darwin/browser-offer.swift \
-              -o "$app/Contents/MacOS/home-manager-default-browser"
-            open -g -n -W --stderr "$RUNNER_TEMP/app-usage.log" "$app" --args --smoke-test
-            grep -F 'usage: home-manager-default-browser' "$RUNNER_TEMP/app-usage.log"
-          else
-            echo "Aqua launch smoke test skipped because the runner user does not own the console"
-          fi
