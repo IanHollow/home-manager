@@ -2,48 +2,46 @@
   lib,
   stdenv,
   swift,
+  swiftpm,
   writeText,
 }:
 
 let
-  info = import ./default-browser-info.nix;
+  info = {
+    CFBundleExecutable = "home-manager-default-browser";
+    CFBundleIdentifier = "org.nix-community.home.default-browser";
+    CFBundleName = "Home Manager Default Browser";
+    CFBundlePackageType = "APPL";
+    LSUIElement = true;
+  };
   executable = info.CFBundleExecutable;
   bundleName = "${info.CFBundleName}.app";
   infoPlist = writeText "Info.plist" (lib.generators.toPlist { escape = true; } info);
-  inherit (stdenv.hostPlatform) darwinArch darwinMinVersion;
 in
 stdenv.mkDerivation {
   name = executable;
 
-  src = lib.fileset.toSource {
-    root = ./.;
-    fileset = lib.fileset.unions [
-      ./browser-activation.swift
-      ./browser-offer.swift
-      ./default-browser.swift
-    ];
-  };
+  src = ./default-browser;
 
   strictDeps = true;
-  nativeBuildInputs = [ swift ];
-  dontConfigure = true;
+  nativeBuildInputs = [
+    swift
+    swiftpm
+  ];
 
-  buildPhase = ''
-    runHook preBuild
-
-    swiftc -target ${darwinArch}-apple-macosx${darwinMinVersion} \
-      -parse-as-library -swift-version 6 -warnings-as-errors -O \
-      ./*.swift -o ${executable}
-
-    runHook postBuild
-  '';
+  env.MACOSX_DEPLOYMENT_TARGET = stdenv.hostPlatform.darwinMinVersion;
+  swiftpmFlags = [
+    "-Xswiftc"
+    "-warnings-as-errors"
+  ];
 
   installPhase = ''
     runHook preInstall
 
     bundle="Applications/${bundleName}"
     install -Dm644 ${infoPlist} "$out/$bundle/Contents/Info.plist"
-    install -Dm755 ${executable} "$out/$bundle/Contents/MacOS/${executable}"
+    binPath="$(swiftpmBinPath)"
+    install -Dm755 "$binPath/${executable}" "$out/$bundle/Contents/MacOS/${executable}"
     mkdir -p "$out/bin"
     ln -s "../$bundle/Contents/MacOS/${executable}" "$out/bin/${executable}"
 

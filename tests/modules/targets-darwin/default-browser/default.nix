@@ -13,7 +13,7 @@ let
         mkdir -p "$out/bin"
         swiftc -target ${realPkgs.stdenv.hostPlatform.darwinArch}-apple-macosx${realPkgs.stdenv.hostPlatform.darwinMinVersion} \
           -parse-as-library -swift-version 6 -warnings-as-errors \
-          ${../../../../modules/targets/darwin/browser-offer.swift} ${./offer.swift} \
+          ${../../../../modules/targets/darwin/default-browser/browser-offer.swift} ${./offer.swift} \
           -o "$out/bin/offer-tests"
       '';
 in

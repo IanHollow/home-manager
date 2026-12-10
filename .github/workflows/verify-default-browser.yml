@@ -96,7 +96,5 @@ jobs:
         run: |
           command -v swiftlint >/dev/null || brew install swiftlint
           swiftlint lint --strict --no-cache \
-            modules/targets/darwin/browser-activation.swift \
-            modules/targets/darwin/browser-offer.swift \
-            modules/targets/darwin/default-browser.swift \
+            modules/targets/darwin/default-browser/*.swift \
             tests/modules/targets-darwin/default-browser/offer.swift
