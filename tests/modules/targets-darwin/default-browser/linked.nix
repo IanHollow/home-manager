@@ -1,24 +1,29 @@
-{ config, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
-  bundleName = "Test Browser.app";
-  package = pkgs.runCommand "linked-test-browser" { meta.mainDarwinApp = bundleName; } ''
-    mkdir -p "$out/Applications/${bundleName}"
-  '';
-  expected = pkgs.writeText "expected-linked-browser.json" (
-    builtins.toJSON {
-      destination = "${config.home.homeDirectory}/Applications/Linked/${bundleName}";
-      source = "${package}/Applications/${bundleName}";
-    }
-  );
+  fixture = import ./fixture.nix { inherit config lib pkgs; };
+  directory = "Applications/Linked Browsers";
 in
 {
-  home.stateVersion = "24.11";
-  home.packages = [ package ];
-  targets.darwin.linkApps.directory = "Applications/Linked";
-  targets.darwin.defaultBrowser = { inherit package; };
+  imports = [
+    (fixture.expectRequest {
+      inherit (fixture) source;
+      destination = fixture.installedAt directory;
+    })
+  ];
 
-  nmt.script = ''
-    assertFileContent 'home-files/Library/Application Support/Home Manager/default-browser.json' ${expected}
-  '';
+  home.packages = [ fixture.browser ];
+  targets.darwin = {
+    copyApps.enable = false;
+    linkApps = {
+      inherit directory;
+      enable = true;
+    };
+    defaultBrowser.package = fixture.browser;
+  };
 }
